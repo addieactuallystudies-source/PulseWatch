@@ -28,9 +28,9 @@ jobs:
           mkdir -p logs
           : > logs/uptime.log
 
-          # Add a temporary unreachable endpoint
-          # This does not modify the committed websites.txt
           echo "http://127.0.0.1:1" >> websites.txt
+          echo "not-a-valid-url" >> websites.txt
+          echo "https://httpbin.org/delay/15" >> websites.txt
 
       - name: Run PulseWatch
         run: |
@@ -47,11 +47,21 @@ jobs:
           grep -Fq "| HTTP_ERROR | HTTP: 404 |" logs/uptime.log
           grep -Fq "| HTTP_ERROR | HTTP: 500 |" logs/uptime.log
           grep -Fq "http://127.0.0.1:1 | DOWN | HTTP: 000" logs/uptime.log
+          grep -Fq "not-a-valid-url | DOWN | HTTP: 000" logs/uptime.log
+          grep -Fq "https://httpbin.org/delay/15 | DOWN | HTTP: 000" logs/uptime.log
 
           echo "All monitoring tests passed!"
 
       - name: Display monitoring logs
         if: always()
         run: |
-          echo "PulseWatch Monitoring Results"
           cat logs/uptime.log
+
+      - name: Upload monitoring logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsewatch-uptime-logs
+          path: logs/uptime.log
+          if-no-files-found: warn
+          retention-days: 7

@@ -1,0 +1,57 @@
+
+name: PulseWatch Monitoring Tests
+
+on:
+  push:
+    branches:
+      - monitoring
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  monitoring-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install curl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl
+
+      - name: Prepare monitoring tests
+        run: |
+          mkdir -p logs
+          : > logs/uptime.log
+
+          # Add a temporary unreachable endpoint
+          # This does not modify the committed websites.txt
+          echo "http://127.0.0.1:1" >> websites.txt
+
+      - name: Run PulseWatch
+        run: |
+          bash monitor.sh
+
+      - name: Verify log generation
+        run: |
+          test -s logs/uptime.log
+          echo "Log file generated successfully."
+
+      - name: Verify monitoring results
+        run: |
+          grep -Fq "| UP | HTTP: 200 |" logs/uptime.log
+          grep -Fq "| HTTP_ERROR | HTTP: 404 |" logs/uptime.log
+          grep -Fq "| HTTP_ERROR | HTTP: 500 |" logs/uptime.log
+          grep -Fq "http://127.0.0.1:1 | DOWN | HTTP: 000" logs/uptime.log
+
+          echo "All monitoring tests passed!"
+
+      - name: Display monitoring logs
+        if: always()
+        run: |
+          echo "PulseWatch Monitoring Results"
+          cat logs/uptime.log

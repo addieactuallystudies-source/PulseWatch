@@ -1,1 +1,8 @@
-# PulseWatch - Website and API monitoring targets 
+# PulseWatch monitoring targets
+
+https://www.google.com
+https://www.github.com
+https://www.wikipedia.org
+https://httpbin.org/status/200
+https://httpbin.org/status/404
+https://httpbin.org/status/500

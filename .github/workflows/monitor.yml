@@ -1,0 +1,129 @@
+
+name: PulseWatch Monitoring Tests
+
+on:
+  push:
+    branches:
+      - monitoring
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  monitoring-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      # Step 1: Download repository files
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Step 2: Install curl
+      - name: Install curl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl
+
+      # Step 3: Prepare test environment
+      - name: Prepare monitoring tests
+        run: |
+          mkdir -p logs
+          : > logs/uptime.log
+
+          # Create a local server with a delayed response
+          cat > /tmp/slow_server.py <<'PY'
+          from http.server import HTTPServer, BaseHTTPRequestHandler
+          import time
+
+          class SlowHandler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  time.sleep(15)
+                  self.send_response(200)
+                  self.end_headers()
+                  self.wfile.write(b"OK")
+
+              def log_message(self, *args):
+                  pass
+
+          HTTPServer(("127.0.0.1", 8000), SlowHandler).serve_forever()
+          PY
+
+          # Start server in background
+          python3 /tmp/slow_server.py > /tmp/slow_server.log 2>&1 &
+
+          # Wait for server to start
+          for i in $(seq 1 10); do
+            if curl -s --connect-timeout 1 \
+              http://127.0.0.1:8000/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          # Add temporary test URLs
+          echo "http://127.0.0.1:1" >> websites.txt
+          echo "not-a-valid-url" >> websites.txt
+          echo "http://127.0.0.1:8000/slow" >> websites.txt
+
+      # Step 4: Execute monitoring script
+      - name: Run PulseWatch
+        run: |
+          bash monitor.sh
+
+      # Step 5: Verify log generation
+      - name: Verify log generation
+        run: |
+          if [ ! -s logs/uptime.log ]; then
+            echo "ERROR: Monitoring log was not generated."
+            exit 1
+          fi
+
+          echo "Monitoring log generated successfully."
+
+      # Step 6: Verify all monitoring results
+      - name: Verify monitoring results
+        run: |
+          set -e
+
+          grep -Fq "| UP | HTTP: 200 |" logs/uptime.log
+          echo "PASS: Successful HTTP response"
+
+          grep -Fq "| HTTP_ERROR | HTTP: 404 |" logs/uptime.log
+          echo "PASS: HTTP 404 detection"
+
+          grep -Fq "| HTTP_ERROR | HTTP: 500 |" logs/uptime.log
+          echo "PASS: HTTP 500 detection"
+
+          grep -Fq "http://127.0.0.1:1 | DOWN | HTTP: 000" logs/uptime.log
+          echo "PASS: Connection failure detection"
+
+          grep -Fq "not-a-valid-url | DOWN | HTTP: 000" logs/uptime.log
+          echo "PASS: Invalid URL detection"
+
+          grep -Fq "http://127.0.0.1:8000/slow | DOWN | HTTP: 000" logs/uptime.log
+          echo "PASS: Request timeout detection"
+
+          echo "ALL MONITORING TESTS PASSED!"
+
+      # Step 7: Display monitoring logs
+      - name: Display monitoring logs
+        if: always()
+        run: |
+          echo "===== PULSEWATCH MONITORING RESULTS ====="
+          if [ -f logs/uptime.log ]; then
+            cat logs/uptime.log
+          else
+            echo "No monitoring log found."
+          fi
+
+      # Step 8: Upload generated logs
+      - name: Upload monitoring logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsewatch-uptime-logs
+          path: logs/uptime.log
+          if-no-files-found: warn
+          retention-days: 7

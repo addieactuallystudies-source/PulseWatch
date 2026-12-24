@@ -1,38 +1,41 @@
 
-name: PulseWatch Monitoring Tests
+
+name: PulseWatch Integration Tests
 
 on:
   push:
     branches:
+      - main
       - monitoring
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  monitoring-test:
+  integration-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
 
     steps:
-      # Step 1: Download repository files
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Step 2: Install curl
       - name: Install curl
         run: |
           sudo apt-get update
           sudo apt-get install -y curl
 
-      # Step 3: Prepare test environment
       - name: Prepare monitoring tests
         run: |
-          mkdir -p logs
-          : > logs/uptime.log
+          mkdir -p logs reports
 
-          # Create a local server with a delayed response
+          # Remove any old log so monitor.sh creates a fresh one
+          rm -f logs/uptime.log
+
           cat > /tmp/slow_server.py <<'PY'
           from http.server import HTTPServer, BaseHTTPRequestHandler
           import time
@@ -50,30 +53,17 @@ jobs:
           HTTPServer(("127.0.0.1", 8000), SlowHandler).serve_forever()
           PY
 
-          # Start server in background
           python3 /tmp/slow_server.py > /tmp/slow_server.log 2>&1 &
 
-          # Wait for server to start
-          for i in $(seq 1 10); do
-            if curl -s --connect-timeout 1 \
-              http://127.0.0.1:8000/health >/dev/null; then
-              break
-            fi
-            sleep 1
-          done
-
-          # Add temporary test URLs
           echo "http://127.0.0.1:1" >> websites.txt
           echo "not-a-valid-url" >> websites.txt
           echo "http://127.0.0.1:8000/slow" >> websites.txt
 
-      # Step 4: Execute monitoring script
-      - name: Run PulseWatch
+      - name: Run PulseWatch monitoring
         run: |
           bash monitor.sh
 
-      # Step 5: Verify log generation
-      - name: Verify log generation
+      - name: Verify monitoring log
         run: |
           if [ ! -s logs/uptime.log ]; then
             echo "ERROR: Monitoring log was not generated."
@@ -82,48 +72,93 @@ jobs:
 
           echo "Monitoring log generated successfully."
 
-      # Step 6: Verify all monitoring results
       - name: Verify monitoring results
         run: |
           set -e
 
           grep -Fq "| UP | HTTP: 200 |" logs/uptime.log
-          echo "PASS: Successful HTTP response"
-
           grep -Fq "| HTTP_ERROR | HTTP: 404 |" logs/uptime.log
-          echo "PASS: HTTP 404 detection"
-
           grep -Fq "| HTTP_ERROR | HTTP: 500 |" logs/uptime.log
-          echo "PASS: HTTP 500 detection"
-
           grep -Fq "http://127.0.0.1:1 | DOWN | HTTP: 000" logs/uptime.log
-          echo "PASS: Connection failure detection"
-
           grep -Fq "not-a-valid-url | DOWN | HTTP: 000" logs/uptime.log
-          echo "PASS: Invalid URL detection"
-
           grep -Fq "http://127.0.0.1:8000/slow | DOWN | HTTP: 000" logs/uptime.log
-          echo "PASS: Request timeout detection"
 
-          echo "ALL MONITORING TESTS PASSED!"
+          echo "All monitoring tests passed."
 
-      # Step 7: Display monitoring logs
+      - name: Run and verify PulseWatch report
+        run: |
+          set -e
+
+          # Generate report from the actual monitoring log
+          bash report.sh | tee reports/report.txt
+
+          # Calculate expected statistics independently from the log
+          read -r TOTAL SUCCESS FAILED HTTP_ERRORS UPTIME <<< "$(awk -F'|' '
+          function trim(s) {
+              sub(/^[[:space:]]+/, "", s)
+              sub(/[[:space:]]+$/, "", s)
+              return s
+          }
+          NF >= 5 {
+              status = trim($3)
+              total++
+
+              if (status == "UP")
+                  success++
+              else if (status == "DOWN" || status == "HTTP_ERROR")
+                  failed++
+
+              if (status == "HTTP_ERROR")
+                  http_errors++
+          }
+          END {
+              if (total > 0)
+                  uptime = (success / total) * 100
+              else
+                  uptime = 0
+
+              printf "%d %d %d %d %.2f\n", total, success, failed, http_errors, uptime
+          }' logs/uptime.log)"
+
+          # Compare report statistics with actual log statistics
+          grep -Fq "Total Checks       : $TOTAL" reports/report.txt
+          grep -Fq "Successful Checks  : $SUCCESS" reports/report.txt
+          grep -Fq "Failed Checks      : $FAILED" reports/report.txt
+          grep -Fq "Uptime Percentage  : $UPTIME%" reports/report.txt
+          grep -Fq "HTTP Errors        : $HTTP_ERRORS" reports/report.txt
+
+          echo "PASS: Report statistics match the monitoring log."
+
       - name: Display monitoring logs
         if: always()
         run: |
-          echo "===== PULSEWATCH MONITORING RESULTS ====="
           if [ -f logs/uptime.log ]; then
             cat logs/uptime.log
-          else
-            echo "No monitoring log found."
           fi
 
-      # Step 8: Upload generated logs
+      - name: Display generated report
+        if: always()
+        run: |
+          if [ -f reports/report.txt ]; then
+            cat reports/report.txt
+          else
+            echo "No report generated."
+          fi
+
       - name: Upload monitoring logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pulsewatch-uptime-logs
           path: logs/uptime.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload generated report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsewatch-report
+          path: reports/report.txt
           if-no-files-found: warn
           retention-days: 7
